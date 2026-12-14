@@ -431,3 +431,26 @@ fn ThriftWriter::write_list_header(
 fn ThriftWriter::write_struct_end(self : ThriftWriter) -> Unit {
   self.write_u8(0)
 }
+
+///|
+fn ThriftWriter::write_bool_field(
+  self : ThriftWriter,
+  last_field_id : Int32,
+  field_id : Int32,
+  value : Bool,
+) -> Int32 {
+  let ftype : ThriftType = if value { BoolTrue } else { BoolFalse }
+  self.write_field_header(last_field_id, field_id, ftype)
+}
+
+///|
+fn ThriftWriter::write_i16_field(
+  self : ThriftWriter,
+  last_id : Int32,
+  field_id : Int32,
+  value : Int32,
+) -> Int32 {
+  let id = self.write_field_header(last_id, field_id, I16)
+  self.write_i16(value)
+  id
+}
