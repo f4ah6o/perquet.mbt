@@ -3,16 +3,39 @@ package "f4ah6o/perquet"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
 }
 
 // Values
+pub fn aes_gcm_decrypt(Bytes, Bytes, Bytes, Bytes, Bytes) -> Bytes raise ParquetError
+
+pub fn aes_gcm_encrypt(Bytes, Bytes, Bytes, Bytes) -> (Bytes, Bytes) raise ParquetError
+
+pub fn base64url_decode(String) -> Bytes raise ParquetError
+
+pub fn base64url_encode(Bytes) -> String
+
 pub fn bit_width_for_max(Int32) -> Int32
 
-pub fn read_columns(Bytes, Array[String]) -> Table raise ParquetError
+pub fn derive_parquet_key_from_prf(Bytes, Bytes, info? : String, key_length? : Int32) -> Bytes raise ParquetError
 
-pub fn read_metadata(Bytes) -> FileMetaData raise ParquetError
+pub fn extract_webauthn_prf_output(@json.Json, use_second? : Bool) -> Bytes raise ParquetError
 
-pub fn read_table(Bytes) -> Table raise ParquetError
+pub fn hkdf_sha256(Bytes, Bytes, Bytes, Int32) -> Bytes raise ParquetError
+
+pub fn hmac_sha256(Bytes, Bytes) -> Bytes
+
+pub fn is_encrypted_footer_parquet(Bytes) -> Bool
+
+pub fn read_columns(Bytes, Array[String], decryption? : DecryptionConfig?) -> Table raise ParquetError
+
+pub fn read_crypto_metadata(Bytes) -> FileCryptoMetaData? raise ParquetError
+
+pub fn read_metadata(Bytes, decryption? : DecryptionConfig?) -> FileMetaData raise ParquetError
+
+pub fn read_table(Bytes, decryption? : DecryptionConfig?) -> Table raise ParquetError
+
+pub fn read_webauthn_key_metadata(Bytes) -> WebAuthnKeyMetadata? raise ParquetError
 
 pub fn rle_decode_hybrid(Bytes, Int32, Int32, Int32, Int32) -> Array[Int32] raise ParquetError
 
@@ -20,9 +43,29 @@ pub fn rle_encode_hybrid(Array[Int32], Int32) -> Bytes
 
 pub fn rle_encode_levels_v1(Array[Int32], Int32) -> Bytes
 
+pub fn sha256(Bytes) -> Bytes
+
 pub fn snappy_compress(Bytes) -> Bytes
 
 pub fn snappy_decompress(Bytes) -> Bytes raise ParquetError
+
+pub fn webauthn_envelope_encryption_config(Bytes, Array[WebAuthnRecipient], rp_id? : String?, plaintext_footer? : Bool, aad_prefix? : Bytes?, nonce_seed? : Bytes) -> EncryptionConfig raise ParquetError
+
+pub fn webauthn_prf_decryption_config(Bytes, @json.Json, credential_id? : String?, aad_prefix? : Bytes?) -> DecryptionConfig raise ParquetError
+
+pub fn webauthn_prf_encryption_config(Bytes, salt~ : Bytes, credential_id~ : String, rp_id? : String?, key_bits? : Int32, plaintext_footer? : Bool, aad_prefix? : Bytes?, nonce_seed? : Bytes) -> EncryptionConfig raise ParquetError
+
+pub fn webauthn_prf_eval_by_credential_extension(Array[(String, Bytes)]) -> @json.Json
+
+pub fn webauthn_prf_eval_extension(Bytes, second_salt? : Bytes?) -> @json.Json
+
+pub fn webauthn_prf_is_enabled(@json.Json) -> Bool
+
+pub fn webauthn_prf_registration_extension() -> @json.Json
+
+pub fn webauthn_unwrap_key(WebAuthnRecipient, Bytes) -> Bytes raise ParquetError
+
+pub fn webauthn_wrap_key(Bytes, Bytes, credential_id~ : String, salt~ : Bytes, nonce~ : Bytes) -> WebAuthnRecipient raise ParquetError
 
 pub fn write_table(Table, options? : WriterOptions) -> Bytes raise ParquetError
 
@@ -36,9 +79,17 @@ pub(all) suberror ParquetError {
   UnsupportedFeature(String)
   CompressionError(String)
   SchemaError(String)
+  EncryptionError(String)
 }
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AesGcmV1 {
+  aad_prefix : Bytes?
+  aad_file_unique : Bytes?
+  supply_aad_prefix : Bool?
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Column {
   name : String
@@ -52,7 +103,23 @@ pub(all) struct ColumnChunk {
   file_path : String?
   file_offset : Int64
   meta_data : ColumnMetaData?
+  crypto_metadata : ColumnCryptoMetaData?
+  encrypted_column_metadata : Bytes?
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnCryptoMetaData {
+  EncryptionWithFooterKey
+  EncryptionWithColumnKey(EncryptionWithColumnKey)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ColumnEncryptionKey {
+  column_name : String
+  key : Bytes
+  key_metadata : Bytes?
+}
+pub fn ColumnEncryptionKey::new(String, Bytes, key_metadata? : Bytes?) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ColumnMetaData {
@@ -144,6 +211,15 @@ pub(all) struct DataPageHeaderV2 {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct DecryptionConfig {
+  footer_key : Bytes?
+  column_keys : Array[(String, Bytes)]
+  aad_prefix : Bytes?
+  check_plaintext_footer_integrity : Bool
+}
+pub fn DecryptionConfig::new(footer_key? : Bytes?, column_keys? : Array[(String, Bytes)], aad_prefix? : Bytes?, check_plaintext_footer_integrity? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) struct DictionaryPageHeader {
   num_values : Int32
   encoding : Encoding
@@ -166,6 +242,38 @@ pub(all) enum Encoding {
 pub fn Encoding::name(Self) -> String
 
 #derive(Eq, @debug.Debug)
+pub(all) enum EncryptionAlgorithm {
+  AesGcmV1(AesGcmV1)
+  AesGcmCtrV1(AesGcmV1)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EncryptionConfig {
+  footer_key : Bytes
+  footer_key_metadata : Bytes?
+  column_keys : Array[ColumnEncryptionKey]
+  uniform_encryption : Bool
+  plaintext_footer : Bool
+  aad_prefix : Bytes?
+  store_aad_prefix : Bool
+  aad_file_unique : Bytes?
+  nonce_seed : Bytes
+}
+pub fn EncryptionConfig::new(Bytes, footer_key_metadata? : Bytes?, column_keys? : Array[ColumnEncryptionKey], uniform_encryption? : Bool, plaintext_footer? : Bool, aad_prefix? : Bytes?, store_aad_prefix? : Bool, aad_file_unique? : Bytes?, nonce_seed? : Bytes) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EncryptionWithColumnKey {
+  path_in_schema : Array[String]
+  key_metadata : Bytes?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileCryptoMetaData {
+  encryption_algorithm : EncryptionAlgorithm
+  key_metadata : Bytes?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct FileMetaData {
   version : Int32
   schema : Array[SchemaElement]
@@ -173,6 +281,8 @@ pub(all) struct FileMetaData {
   row_groups : Array[RowGroup]
   key_value_metadata : Array[KeyValue]
   created_by : String?
+  encryption_algorithm : EncryptionAlgorithm?
+  footer_signing_key_metadata : Bytes?
 }
 
 #derive(Eq, @debug.Debug)
@@ -226,6 +336,7 @@ pub(all) struct RowGroup {
   num_rows : Int64
   file_offset : Int64?
   total_compressed_size : Int64?
+  ordinal : Int32?
 }
 
 #derive(Eq, @debug.Debug)
@@ -277,10 +388,40 @@ pub(all) enum ThriftType {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct WebAuthnKeyMetadata {
+  version : Int32
+  mode : WebAuthnKeyMode
+  key_bits : Int32
+  rp_id : String?
+  recipients : Array[WebAuthnRecipient]
+}
+pub fn WebAuthnKeyMetadata::credential_ids(Self) -> Array[String]
+pub fn WebAuthnKeyMetadata::from_bytes(Bytes) -> Self raise ParquetError
+pub fn WebAuthnKeyMetadata::from_json(@json.Json) -> Self raise ParquetError
+pub fn WebAuthnKeyMetadata::to_bytes(Self) -> Bytes
+pub fn WebAuthnKeyMetadata::to_json(Self) -> @json.Json
+pub fn WebAuthnKeyMetadata::to_prf_request_extensions(Self) -> @json.Json raise ParquetError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WebAuthnKeyMode {
+  PrfHkdf
+  PrfWrap
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WebAuthnRecipient {
+  credential_id : String
+  salt : String
+  nonce : String?
+  wrapped_key : String?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct WriterOptions {
   compression : CompressionCodec
   row_group_size : Int32
   created_by : String
+  encryption : EncryptionConfig?
 }
 pub fn WriterOptions::default() -> Self
 
