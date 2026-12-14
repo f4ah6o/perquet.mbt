@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Check & Format
+        run: |
+          moon version --all
+          moon check --deny-warn
+          moon fmt --check
+      - name: Test all targets
+        run: |
+          moon test --target wasm-gc
+          moon test --target wasm
+          moon test --target js
+          moon test --target native
