@@ -154,6 +154,7 @@ test "parquet write and read roundtrip all physical types (Snappy & Uncompressed
     compression: @perquet.Snappy,
     row_group_size: 2,
     created_by: "perquet.mbt test",
+    encryption: None,
   }
   let snappy_bytes = @perquet.write_table(table, options=snappy_opts)
   let meta = @perquet.read_metadata(snappy_bytes)
@@ -168,6 +169,7 @@ test "parquet write and read roundtrip all physical types (Snappy & Uncompressed
     compression: @perquet.Uncompressed,
     row_group_size: 100,
     created_by: "perquet.mbt test",
+    encryption: None,
   }
   let plain_bytes = @perquet.write_table(table, options=plain_opts)
   let decoded_plain = @perquet.read_table(plain_bytes)

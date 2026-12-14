@@ -9,4 +9,5 @@ pub(all) suberror ParquetError {
   UnsupportedFeature(String)
   CompressionError(String)
   SchemaError(String)
+  EncryptionError(String)
 }

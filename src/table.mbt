@@ -88,6 +88,7 @@ pub(all) struct WriterOptions {
   compression : CompressionCodec
   row_group_size : Int32
   created_by : String
+  encryption : EncryptionConfig?
 }
 
 ///|
@@ -96,5 +97,6 @@ pub fn WriterOptions::default() -> WriterOptions {
     compression: Snappy,
     row_group_size: 65536,
     created_by: "perquet.mbt version 0.1.0",
+    encryption: None,
   }
 }

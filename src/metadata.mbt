@@ -326,10 +326,48 @@ pub(all) struct ColumnMetaData {
 
 ///|
 #derive(Debug, Eq)
+pub(all) struct AesGcmV1 {
+  aad_prefix : Bytes?
+  aad_file_unique : Bytes?
+  supply_aad_prefix : Bool?
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) enum EncryptionAlgorithm {
+  AesGcmV1(AesGcmV1)
+  AesGcmCtrV1(AesGcmV1)
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct FileCryptoMetaData {
+  encryption_algorithm : EncryptionAlgorithm
+  key_metadata : Bytes?
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct EncryptionWithColumnKey {
+  path_in_schema : Array[String]
+  key_metadata : Bytes?
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) enum ColumnCryptoMetaData {
+  EncryptionWithFooterKey
+  EncryptionWithColumnKey(EncryptionWithColumnKey)
+}
+
+///|
+#derive(Debug, Eq)
 pub(all) struct ColumnChunk {
   file_path : String?
   file_offset : Int64
   meta_data : ColumnMetaData?
+  crypto_metadata : ColumnCryptoMetaData?
+  encrypted_column_metadata : Bytes?
 }
 
 ///|
@@ -340,6 +378,7 @@ pub(all) struct RowGroup {
   num_rows : Int64
   file_offset : Int64?
   total_compressed_size : Int64?
+  ordinal : Int32?
 }
 
 ///|
@@ -351,6 +390,8 @@ pub(all) struct FileMetaData {
   row_groups : Array[RowGroup]
   key_value_metadata : Array[KeyValue]
   created_by : String?
+  encryption_algorithm : EncryptionAlgorithm?
+  footer_signing_key_metadata : Bytes?
 }
 
 ///|
@@ -696,11 +737,234 @@ fn encode_column_metadata(w : ThriftWriter, cm : ColumnMetaData) -> Unit {
 }
 
 ///|
+fn decode_aes_gcm_v1(r : ThriftReader) -> AesGcmV1 raise ParquetError {
+  let mut last_id = 0
+  let mut aad_prefix : Bytes? = None
+  let mut aad_file_unique : Bytes? = None
+  let mut supply_aad_prefix : Bool? = None
+  while true {
+    match r.read_field_header(last_id) {
+      None => break
+      Some((fid, ft)) => {
+        last_id = fid
+        match (fid, ft) {
+          (1, Binary) => aad_prefix = Some(r.read_binary())
+          (2, Binary) => aad_file_unique = Some(r.read_binary())
+          (3, BoolTrue) => supply_aad_prefix = Some(true)
+          (3, BoolFalse) => supply_aad_prefix = Some(false)
+          _ => r.skip_value(ft)
+        }
+      }
+    }
+  }
+  { aad_prefix, aad_file_unique, supply_aad_prefix, }
+}
+
+///|
+fn encode_aes_gcm_v1(w : ThriftWriter, gcm : AesGcmV1) -> Unit {
+  let mut last = 0
+  match gcm.aad_prefix {
+    Some(p) => last = w.write_binary_field(last, 1, p)
+    None => ()
+  }
+  match gcm.aad_file_unique {
+    Some(u) => last = w.write_binary_field(last, 2, u)
+    None => ()
+  }
+  match gcm.supply_aad_prefix {
+    Some(s) => last = w.write_bool_field(last, 3, s)
+    None => ()
+  }
+  w.write_struct_end()
+}
+
+///|
+fn decode_encryption_algorithm(
+  r : ThriftReader,
+) -> EncryptionAlgorithm raise ParquetError {
+  let mut last_id = 0
+  let mut result : EncryptionAlgorithm? = None
+  while true {
+    match r.read_field_header(last_id) {
+      None => break
+      Some((fid, ft)) => {
+        last_id = fid
+        match (fid, ft) {
+          (1, Struct) => result = Some(AesGcmV1(decode_aes_gcm_v1(r)))
+          (2, Struct) => result = Some(AesGcmCtrV1(decode_aes_gcm_v1(r)))
+          _ => r.skip_value(ft)
+        }
+      }
+    }
+  }
+  match result {
+    Some(alg) => alg
+    None => raise InvalidFormat("EncryptionAlgorithm union is empty")
+  }
+}
+
+///|
+fn encode_encryption_algorithm(
+  w : ThriftWriter,
+  alg : EncryptionAlgorithm,
+) -> Unit {
+  match alg {
+    AesGcmV1(gcm) => {
+      let _ = w.write_field_header(0, 1, Struct)
+      encode_aes_gcm_v1(w, gcm)
+    }
+    AesGcmCtrV1(gcm) => {
+      let _ = w.write_field_header(0, 2, Struct)
+      encode_aes_gcm_v1(w, gcm)
+    }
+  }
+  w.write_struct_end()
+}
+
+///|
+fn decode_file_crypto_metadata(
+  r : ThriftReader,
+) -> FileCryptoMetaData raise ParquetError {
+  let mut last_id = 0
+  let mut alg : EncryptionAlgorithm? = None
+  let mut key_metadata : Bytes? = None
+  while true {
+    match r.read_field_header(last_id) {
+      None => break
+      Some((fid, ft)) => {
+        last_id = fid
+        match (fid, ft) {
+          (1, Struct) => alg = Some(decode_encryption_algorithm(r))
+          (2, Binary) => key_metadata = Some(r.read_binary())
+          _ => r.skip_value(ft)
+        }
+      }
+    }
+  }
+  let encryption_algorithm = match alg {
+    Some(a) => a
+    None =>
+      raise InvalidFormat("FileCryptoMetaData missing encryption_algorithm")
+  }
+  { encryption_algorithm, key_metadata, }
+}
+
+///|
+fn encode_file_crypto_metadata(
+  w : ThriftWriter,
+  fcm : FileCryptoMetaData,
+) -> Unit {
+  let mut last = w.write_field_header(0, 1, Struct)
+  encode_encryption_algorithm(w, fcm.encryption_algorithm)
+  match fcm.key_metadata {
+    Some(km) => last = w.write_binary_field(last, 2, km)
+    None => ()
+  }
+  w.write_struct_end()
+}
+
+///|
+fn decode_encryption_with_column_key(
+  r : ThriftReader,
+) -> EncryptionWithColumnKey raise ParquetError {
+  let mut last_id = 0
+  let path_in_schema : Array[String] = []
+  let mut key_metadata : Bytes? = None
+  while true {
+    match r.read_field_header(last_id) {
+      None => break
+      Some((fid, ft)) => {
+        last_id = fid
+        match (fid, ft) {
+          (1, List) => {
+            let (_, count) = r.read_list_header()
+            for _ in 0..<count {
+              path_in_schema.push(r.read_string())
+            }
+          }
+          (2, Binary) => key_metadata = Some(r.read_binary())
+          _ => r.skip_value(ft)
+        }
+      }
+    }
+  }
+  { path_in_schema, key_metadata, }
+}
+
+///|
+fn encode_encryption_with_column_key(
+  w : ThriftWriter,
+  eck : EncryptionWithColumnKey,
+) -> Unit {
+  let mut last = w.write_field_header(0, 1, List)
+  w.write_list_header(Binary, eck.path_in_schema.length())
+  for seg in eck.path_in_schema {
+    w.write_string(seg)
+  }
+  match eck.key_metadata {
+    Some(km) => last = w.write_binary_field(last, 2, km)
+    None => ()
+  }
+  w.write_struct_end()
+}
+
+///|
+fn decode_column_crypto_metadata(
+  r : ThriftReader,
+) -> ColumnCryptoMetaData raise ParquetError {
+  let mut last_id = 0
+  let mut result : ColumnCryptoMetaData? = None
+  while true {
+    match r.read_field_header(last_id) {
+      None => break
+      Some((fid, ft)) => {
+        last_id = fid
+        match (fid, ft) {
+          (1, Struct) => {
+            r.skip_value(Struct)
+            result = Some(EncryptionWithFooterKey)
+          }
+          (2, Struct) =>
+            result = Some(
+              EncryptionWithColumnKey(decode_encryption_with_column_key(r)),
+            )
+          _ => r.skip_value(ft)
+        }
+      }
+    }
+  }
+  match result {
+    Some(c) => c
+    None => raise InvalidFormat("ColumnCryptoMetaData union is empty")
+  }
+}
+
+///|
+fn encode_column_crypto_metadata(
+  w : ThriftWriter,
+  ccm : ColumnCryptoMetaData,
+) -> Unit {
+  match ccm {
+    EncryptionWithFooterKey => {
+      let _ = w.write_field_header(0, 1, Struct)
+      w.write_struct_end()
+    }
+    EncryptionWithColumnKey(eck) => {
+      let _ = w.write_field_header(0, 2, Struct)
+      encode_encryption_with_column_key(w, eck)
+    }
+  }
+  w.write_struct_end()
+}
+
+///|
 fn decode_column_chunk(r : ThriftReader) -> ColumnChunk raise ParquetError {
   let mut last_id = 0
   let mut file_path : String? = None
   let mut file_offset : Int64 = 0L
   let mut meta_data : ColumnMetaData? = None
+  let mut crypto_metadata : ColumnCryptoMetaData? = None
+  let mut encrypted_column_metadata : Bytes? = None
   while true {
     match r.read_field_header(last_id) {
       None => break
@@ -710,12 +974,21 @@ fn decode_column_chunk(r : ThriftReader) -> ColumnChunk raise ParquetError {
           (1, Binary) => file_path = Some(r.read_string())
           (2, I64) => file_offset = r.read_i64()
           (3, Struct) => meta_data = Some(decode_column_metadata(r))
+          (8, Struct) =>
+            crypto_metadata = Some(decode_column_crypto_metadata(r))
+          (9, Binary) => encrypted_column_metadata = Some(r.read_binary())
           _ => r.skip_value(ft)
         }
       }
     }
   }
-  { file_path, file_offset, meta_data, }
+  {
+    file_path,
+    file_offset,
+    meta_data,
+    crypto_metadata,
+    encrypted_column_metadata,
+  }
 }
 
 ///|
@@ -733,6 +1006,17 @@ fn encode_column_chunk(w : ThriftWriter, cc : ColumnChunk) -> Unit {
     }
     None => ()
   }
+  match cc.crypto_metadata {
+    Some(cm) => {
+      last = w.write_field_header(last, 8, Struct)
+      encode_column_crypto_metadata(w, cm)
+    }
+    None => ()
+  }
+  match cc.encrypted_column_metadata {
+    Some(ecm) => last = w.write_binary_field(last, 9, ecm)
+    None => ()
+  }
   w.write_struct_end()
 }
 
@@ -744,6 +1028,7 @@ fn decode_row_group(r : ThriftReader) -> RowGroup raise ParquetError {
   let mut num_rows : Int64 = 0L
   let mut file_offset : Int64? = None
   let mut total_compressed_size : Int64? = None
+  let mut ordinal : Int32? = None
   while true {
     match r.read_field_header(last_id) {
       None => break
@@ -760,12 +1045,20 @@ fn decode_row_group(r : ThriftReader) -> RowGroup raise ParquetError {
           (3, I64) => num_rows = r.read_i64()
           (5, I64) => file_offset = Some(r.read_i64())
           (6, I64) => total_compressed_size = Some(r.read_i64())
+          (7, I16) => ordinal = Some(r.read_i16())
           _ => r.skip_value(ft)
         }
       }
     }
   }
-  { columns, total_byte_size, num_rows, file_offset, total_compressed_size, }
+  {
+    columns,
+    total_byte_size,
+    num_rows,
+    file_offset,
+    total_compressed_size,
+    ordinal,
+  }
 }
 
 ///|
@@ -785,6 +1078,10 @@ fn encode_row_group(w : ThriftWriter, rg : RowGroup) -> Unit {
     Some(sz) => last = w.write_i64_field(last, 6, sz)
     None => ()
   }
+  match rg.ordinal {
+    Some(ord) => last = w.write_i16_field(last, 7, ord)
+    None => ()
+  }
   w.write_struct_end()
 }
 
@@ -797,6 +1094,8 @@ fn decode_file_metadata(r : ThriftReader) -> FileMetaData raise ParquetError {
   let row_groups : Array[RowGroup] = []
   let key_value_metadata : Array[KeyValue] = []
   let mut created_by : String? = None
+  let mut encryption_algorithm : EncryptionAlgorithm? = None
+  let mut footer_signing_key_metadata : Bytes? = None
   while true {
     match r.read_field_header(last_id) {
       None => break
@@ -824,12 +1123,24 @@ fn decode_file_metadata(r : ThriftReader) -> FileMetaData raise ParquetError {
             }
           }
           (6, Binary) => created_by = Some(r.read_string())
+          (8, Struct) =>
+            encryption_algorithm = Some(decode_encryption_algorithm(r))
+          (9, Binary) => footer_signing_key_metadata = Some(r.read_binary())
           _ => r.skip_value(ft)
         }
       }
     }
   }
-  { version, schema, num_rows, row_groups, key_value_metadata, created_by, }
+  {
+    version,
+    schema,
+    num_rows,
+    row_groups,
+    key_value_metadata,
+    created_by,
+    encryption_algorithm,
+    footer_signing_key_metadata,
+  }
 }
 
 ///|
@@ -855,6 +1166,17 @@ fn encode_file_metadata(w : ThriftWriter, fm : FileMetaData) -> Unit {
   }
   match fm.created_by {
     Some(cb) => last = w.write_string_field(last, 6, cb)
+    None => ()
+  }
+  match fm.encryption_algorithm {
+    Some(alg) => {
+      last = w.write_field_header(last, 8, Struct)
+      encode_encryption_algorithm(w, alg)
+    }
+    None => ()
+  }
+  match fm.footer_signing_key_metadata {
+    Some(km) => last = w.write_binary_field(last, 9, km)
     None => ()
   }
   w.write_struct_end()
