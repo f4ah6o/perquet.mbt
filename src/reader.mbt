@@ -1,6 +1,7 @@
 ///|
 /// Apache Parquet file reader supporting FileMetaData inspection, full table
-/// decoding, and column projection across multiple row groups.
+/// decoding, column projection across multiple row groups, and Apache Parquet
+/// Modular Encryption (`AES_GCM_V1`).
 
 ///|
 fn check_magic(data : Bytes, offset : Int32) -> Bool {
@@ -14,18 +15,60 @@ fn check_magic(data : Bytes, offset : Int32) -> Bool {
 }
 
 ///|
-/// Parses only the Parquet footer (`FileMetaData`) without decoding any page
-/// payloads.
-pub fn read_metadata(data : Bytes) -> FileMetaData raise ParquetError {
+fn read_metadata_internal(
+  data : Bytes,
+  decryption : DecryptionConfig?,
+) -> (FileMetaData, Bytes?) raise ParquetError {
   let len = data.length()
   if len < 12 {
     raise InvalidMagic("file too short to be a Parquet file (\{len} bytes)")
   }
+  if check_pare_magic(data, 0) && check_pare_magic(data, len - 4) {
+    let dec = match decryption {
+      Some(d) => d
+      None =>
+        raise EncryptionError(
+          "encrypted Parquet file (PARE) requires DecryptionConfig",
+        )
+    }
+    let footer_key = match dec.footer_key {
+      Some(k) => k
+      None =>
+        raise EncryptionError(
+          "encrypted Parquet footer (PARE) requires DecryptionConfig.footer_key",
+        )
+    }
+    let footer_total_len = read_le_i32(data, len - 8)
+    if footer_total_len < 0 || 8 + footer_total_len + 4 > len {
+      raise InvalidFormat("invalid PARE footer length: \{footer_total_len}")
+    }
+    let crypto_start = len - 8 - footer_total_len
+    let crypto_reader = ThriftReader::new(data, crypto_start, len - 8)
+    let fcm = decode_file_crypto_metadata(crypto_reader)
+    let gcm = match fcm.encryption_algorithm {
+      AesGcmV1(g) => g
+      AesGcmCtrV1(_) =>
+        raise UnsupportedFeature(
+          "AES_GCM_CTR_V1 encryption is not supported yet",
+        )
+    }
+    let file_aad = build_file_aad(gcm, dec.aad_prefix)
+    let footer_aad = build_module_aad(file_aad, MODULE_FOOTER)
+    let (footer_plain, _) = parquet_gcm_decrypt_at(
+      footer_key,
+      footer_aad,
+      data,
+      crypto_reader.pos,
+      len - 8,
+    )
+    let meta_reader = ThriftReader::new(footer_plain, 0, footer_plain.length())
+    return (decode_file_metadata(meta_reader), Some(file_aad))
+  }
   if !check_magic(data, 0) {
-    raise InvalidMagic("missing leading PAR1 magic bytes")
+    raise InvalidMagic("missing leading PAR1 or PARE magic bytes")
   }
   if !check_magic(data, len - 4) {
-    raise InvalidMagic("missing trailing PAR1 magic bytes")
+    raise InvalidMagic("missing trailing PAR1 or PARE magic bytes")
   }
   let footer_len = read_le_i32(data, len - 8)
   if footer_len < 0 || 8 + footer_len + 4 > len {
@@ -33,7 +76,72 @@ pub fn read_metadata(data : Bytes) -> FileMetaData raise ParquetError {
   }
   let footer_start = len - 8 - footer_len
   let reader = ThriftReader::new(data, footer_start, len - 8)
-  decode_file_metadata(reader)
+  let meta = decode_file_metadata(reader)
+  match meta.encryption_algorithm {
+    None => (meta, None)
+    Some(AesGcmCtrV1(_)) =>
+      raise UnsupportedFeature("AES_GCM_CTR_V1 encryption is not supported yet")
+    Some(AesGcmV1(gcm)) => {
+      let ext_prefix = match decryption {
+        Some(d) => d.aad_prefix
+        None => None
+      }
+      let file_aad : Bytes? = match (gcm.supply_aad_prefix, ext_prefix) {
+        (Some(true), None) => None
+        _ => Some(build_file_aad(gcm, ext_prefix))
+      }
+      match (decryption, file_aad) {
+        (Some(dec), Some(faad)) =>
+          if dec.check_plaintext_footer_integrity {
+            match dec.footer_key {
+              Some(fk) => {
+                let sig_start = reader.pos
+                if sig_start + 28 != len - 8 {
+                  raise EncryptionError(
+                    "plaintext encrypted Parquet footer missing 28-byte AES-GCM signature",
+                  )
+                }
+                let footer_plain = Bytes::makei(sig_start - footer_start, fn(
+                  i,
+                ) {
+                  data[footer_start + i]
+                })
+                let nonce = Bytes::makei(12, fn(i) { data[sig_start + i] })
+                let tag = Bytes::makei(16, fn(i) { data[sig_start + 12 + i] })
+                let footer_aad = build_module_aad(faad, MODULE_FOOTER)
+                let (_, expected_tag) = aes_gcm_encrypt(
+                  fk, nonce, footer_aad, footer_plain,
+                )
+                let mut diff = 0
+                for i in 0..<16 {
+                  diff = diff | (expected_tag[i].to_int() ^ tag[i].to_int())
+                }
+                if diff != 0 {
+                  raise EncryptionError(
+                    "plaintext footer AES-GCM signature verification failed",
+                  )
+                }
+              }
+              None => ()
+            }
+          }
+        _ => ()
+      }
+      (meta, file_aad)
+    }
+  }
+}
+
+///|
+/// Parses only the Parquet footer (`FileMetaData`) without decoding any page
+/// payloads. Pass `decryption` for `PARE` encrypted-footer files or to verify
+/// plaintext-footer signatures.
+pub fn read_metadata(
+  data : Bytes,
+  decryption~ : DecryptionConfig? = None,
+) -> FileMetaData raise ParquetError {
+  let (meta, _) = read_metadata_internal(data, decryption)
+  meta
 }
 
 ///|
@@ -346,15 +454,87 @@ fn[T] append_indexed_with_def_levels(
 }
 
 ///|
+fn resolve_column_key(
+  elem : SchemaElement,
+  chunk : ColumnChunk,
+  decryption : DecryptionConfig?,
+) -> Bytes? raise ParquetError {
+  match chunk.crypto_metadata {
+    None => None
+    Some(EncryptionWithFooterKey) =>
+      match decryption {
+        Some(d) =>
+          match d.footer_key {
+            Some(k) => Some(k)
+            None =>
+              raise EncryptionError(
+                "column '\{elem.name}' is encrypted with footer key, but footer_key was not provided",
+              )
+          }
+        None =>
+          raise EncryptionError(
+            "column '\{elem.name}' is encrypted; provide DecryptionConfig",
+          )
+      }
+    Some(EncryptionWithColumnKey(_)) =>
+      match decryption {
+        Some(d) =>
+          match d.find_column_key(elem.name) {
+            Some(k) => Some(k)
+            None =>
+              raise EncryptionError(
+                "column '\{elem.name}' requires a dedicated column decryption key",
+              )
+          }
+        None =>
+          raise EncryptionError(
+            "column '\{elem.name}' is encrypted; provide DecryptionConfig",
+          )
+      }
+  }
+}
+
+///|
 fn decode_column_chunk_pages(
   data : Bytes,
   elem : SchemaElement,
   chunk : ColumnChunk,
   builder : ColumnBuilder,
+  rg_ordinal : Int32,
+  col_ordinal : Int32,
+  file_aad : Bytes?,
+  decryption : DecryptionConfig?,
 ) -> Unit raise ParquetError {
-  let meta = match chunk.meta_data {
+  let col_key = resolve_column_key(elem, chunk, decryption)
+  let meta : ColumnMetaData = match chunk.meta_data {
     Some(m) => m
-    None => raise InvalidFormat("column chunk missing ColumnMetaData")
+    None =>
+      match (chunk.encrypted_column_metadata, col_key, file_aad) {
+        (Some(enc_cm), Some(key), Some(faad)) => {
+          let cm_aad = build_module_aad(
+            faad,
+            MODULE_COLUMN_METADATA,
+            row_group_ordinal=rg_ordinal,
+            column_ordinal=col_ordinal,
+          )
+          let (cm_plain, _) = parquet_gcm_decrypt_at(
+            key,
+            cm_aad,
+            enc_cm,
+            0,
+            enc_cm.length(),
+          )
+          decode_column_metadata(
+            ThriftReader::new(cm_plain, 0, cm_plain.length()),
+          )
+        }
+        (Some(_), _, _) =>
+          raise EncryptionError(
+            "encrypted ColumnMetaData for '\{elem.name}' requires key and file AAD",
+          )
+        (None, _, _) =>
+          raise InvalidFormat("column chunk missing ColumnMetaData")
+      }
   }
   let nullable = elem.repetition_type == Some(Optional)
   if elem.repetition_type == Some(Repeated) {
@@ -362,33 +542,97 @@ fn decode_column_chunk_pages(
       "REPEATED columns ('\{elem.name}') are not supported yet",
     )
   }
-  let start_offset = match meta.dictionary_page_offset {
-    Some(dict_off) =>
-      if dict_off > 0L && dict_off < meta.data_page_offset {
-        dict_off.to_int()
-      } else {
-        meta.data_page_offset.to_int()
-      }
-    None => meta.data_page_offset.to_int()
+  let has_dict_at_start = match meta.dictionary_page_offset {
+    Some(dict_off) => dict_off > 0L && dict_off < meta.data_page_offset
+    None => false
+  }
+  let start_offset = if has_dict_at_start {
+    meta.dictionary_page_offset.unwrap().to_int()
+  } else {
+    meta.data_page_offset.to_int()
   }
   let total_values = meta.num_values.to_int()
   let mut values_read = 0
   let mut pos = start_offset
   let mut dict : DictValues? = None
+  let mut data_page_ordinal = 0
   let data_len = data.length()
   while values_read < total_values {
     if pos >= data_len {
       raise UnexpectedEof("unexpected EOF while reading column pages")
     }
-    let hdr_reader = ThriftReader::new(data, pos, data_len)
-    let page_hdr = decode_page_header(hdr_reader)
-    pos = hdr_reader.pos
+    let is_dict_page_pos = has_dict_at_start &&
+      dict is None &&
+      pos == meta.dictionary_page_offset.unwrap().to_int()
+    let page_hdr : PageHeader = match (col_key, file_aad) {
+      (Some(key), Some(faad)) => {
+        let hdr_aad = if is_dict_page_pos {
+          build_module_aad(
+            faad,
+            MODULE_DICTIONARY_PAGE_HEADER,
+            row_group_ordinal=rg_ordinal,
+            column_ordinal=col_ordinal,
+          )
+        } else {
+          build_module_aad(
+            faad,
+            MODULE_DATA_PAGE_HEADER,
+            row_group_ordinal=rg_ordinal,
+            column_ordinal=col_ordinal,
+            page_ordinal=data_page_ordinal,
+          )
+        }
+        let (hdr_plain, next_pos) = parquet_gcm_decrypt_at(
+          key, hdr_aad, data, pos, data_len,
+        )
+        pos = next_pos
+        decode_page_header(ThriftReader::new(hdr_plain, 0, hdr_plain.length()))
+      }
+      (Some(_), None) =>
+        raise EncryptionError("encrypted column missing file AAD")
+      (None, _) => {
+        let hdr_reader = ThriftReader::new(data, pos, data_len)
+        let h = decode_page_header(hdr_reader)
+        pos = hdr_reader.pos
+        h
+      }
+    }
     let comp_size = page_hdr.compressed_page_size
     if comp_size < 0 || pos + comp_size > data_len {
       raise UnexpectedEof("unexpected EOF reading page payload")
     }
-    let page_raw = Bytes::makei(comp_size, fn(i) { data[pos + i] })
+    let page_raw_slice = Bytes::makei(comp_size, fn(i) { data[pos + i] })
     pos += comp_size
+    let page_raw : Bytes = match (col_key, file_aad) {
+      (Some(key), Some(faad)) => {
+        let payload_aad = match page_hdr.page_type {
+          DictionaryPage =>
+            build_module_aad(
+              faad,
+              MODULE_DICTIONARY_PAGE,
+              row_group_ordinal=rg_ordinal,
+              column_ordinal=col_ordinal,
+            )
+          _ =>
+            build_module_aad(
+              faad,
+              MODULE_DATA_PAGE,
+              row_group_ordinal=rg_ordinal,
+              column_ordinal=col_ordinal,
+              page_ordinal=data_page_ordinal,
+            )
+        }
+        let (plain_payload, _) = parquet_gcm_decrypt_at(
+          key,
+          payload_aad,
+          page_raw_slice,
+          0,
+          page_raw_slice.length(),
+        )
+        plain_payload
+      }
+      _ => page_raw_slice
+    }
     match page_hdr.page_type {
       DictionaryPage => {
         let dph = match page_hdr.dictionary_page_header {
@@ -483,6 +727,7 @@ fn decode_column_chunk_pages(
             )
         }
         values_read += dph.num_values
+        data_page_ordinal += 1
       }
       DataPageV2 => {
         let dph2 = match page_hdr.data_page_header_v2 {
@@ -553,6 +798,7 @@ fn decode_column_chunk_pages(
             )
         }
         values_read += dph2.num_values
+        data_page_ordinal += 1
       }
       IndexPage => ()
     }
@@ -584,26 +830,32 @@ fn extract_leaf_schema(
 }
 
 ///|
-/// Reads all columns from a Parquet file into a `Table`.
-pub fn read_table(data : Bytes) -> Table raise ParquetError {
-  let meta = read_metadata(data)
+/// Reads all columns from a Parquet file into a `Table`. Pass `decryption` for
+/// encrypted Parquet files.
+pub fn read_table(
+  data : Bytes,
+  decryption~ : DecryptionConfig? = None,
+) -> Table raise ParquetError {
+  let (meta, file_aad) = read_metadata_internal(data, decryption)
   let leaves = extract_leaf_schema(meta)
   let names : Array[String] = []
   for leaf in leaves {
     names.push(leaf.name)
   }
-  read_columns_with_meta(data, meta, leaves, names)
+  read_columns_with_meta(data, meta, leaves, names, file_aad, decryption)
 }
 
 ///|
 /// Reads only the specified columns (column projection) from a Parquet file.
+/// Pass `decryption` when projecting encrypted columns or reading `PARE` files.
 pub fn read_columns(
   data : Bytes,
   column_names : Array[String],
+  decryption~ : DecryptionConfig? = None,
 ) -> Table raise ParquetError {
-  let meta = read_metadata(data)
+  let (meta, file_aad) = read_metadata_internal(data, decryption)
   let leaves = extract_leaf_schema(meta)
-  read_columns_with_meta(data, meta, leaves, column_names)
+  read_columns_with_meta(data, meta, leaves, column_names, file_aad, decryption)
 }
 
 ///|
@@ -612,6 +864,8 @@ fn read_columns_with_meta(
   meta : FileMetaData,
   leaves : Array[SchemaElement],
   requested_names : Array[String],
+  file_aad : Bytes?,
+  decryption : DecryptionConfig?,
 ) -> Table raise ParquetError {
   let selected_indices : Array[Int32] = []
   for req in requested_names {
@@ -631,7 +885,8 @@ fn read_columns_with_meta(
   for col_idx in selected_indices {
     builders.push(make_column_builder(leaves[col_idx]))
   }
-  for rg in meta.row_groups {
+  for rg_ord in 0..<meta.row_groups.length() {
+    let rg = meta.row_groups[rg_ord]
     for bi in 0..<selected_indices.length() {
       let col_idx = selected_indices[bi]
       if col_idx >= rg.columns.length() {
@@ -644,6 +899,10 @@ fn read_columns_with_meta(
         leaves[col_idx],
         rg.columns[col_idx],
         builders[bi],
+        rg_ord,
+        col_idx,
+        file_aad,
+        decryption,
       )
     }
   }
