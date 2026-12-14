@@ -1,0 +1,289 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/perquet"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bit_width_for_max(Int32) -> Int32
+
+pub fn read_columns(Bytes, Array[String]) -> Table raise ParquetError
+
+pub fn read_metadata(Bytes) -> FileMetaData raise ParquetError
+
+pub fn read_table(Bytes) -> Table raise ParquetError
+
+pub fn rle_decode_hybrid(Bytes, Int32, Int32, Int32, Int32) -> Array[Int32] raise ParquetError
+
+pub fn rle_encode_hybrid(Array[Int32], Int32) -> Bytes
+
+pub fn rle_encode_levels_v1(Array[Int32], Int32) -> Bytes
+
+pub fn snappy_compress(Bytes) -> Bytes
+
+pub fn snappy_decompress(Bytes) -> Bytes raise ParquetError
+
+pub fn write_table(Table, options? : WriterOptions) -> Bytes raise ParquetError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ParquetError {
+  InvalidMagic(String)
+  UnexpectedEof(String)
+  InvalidThrift(String)
+  InvalidFormat(String)
+  UnsupportedFeature(String)
+  CompressionError(String)
+  SchemaError(String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Column {
+  name : String
+  nullable : Bool
+  values : ColumnValues
+}
+pub fn Column::new(String, ColumnValues, nullable? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ColumnChunk {
+  file_path : String?
+  file_offset : Int64
+  meta_data : ColumnMetaData?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ColumnMetaData {
+  physical_type : PhysicalType
+  encodings : Array[Encoding]
+  path_in_schema : Array[String]
+  codec : CompressionCodec
+  num_values : Int64
+  total_uncompressed_size : Int64
+  total_compressed_size : Int64
+  data_page_offset : Int64
+  index_page_offset : Int64?
+  dictionary_page_offset : Int64?
+  statistics : Statistics?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnValues {
+  BoolCol(Array[Bool?])
+  Int32Col(Array[Int32?])
+  Int64Col(Array[Int64?])
+  FloatCol(Array[Float?])
+  DoubleCol(Array[Double?])
+  StringCol(Array[String?])
+  BytesCol(Array[Bytes?])
+  FixedBytesCol(Int32, Array[Bytes?])
+}
+pub fn ColumnValues::length(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CompressionCodec {
+  Uncompressed
+  Snappy
+  Gzip
+  Lzo
+  Brotli
+  Lz4
+  Zstd
+  Lz4Raw
+}
+pub fn CompressionCodec::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ConvertedType {
+  Utf8
+  Map
+  MapKeyValue
+  List
+  Enum
+  Decimal
+  Date
+  TimeMillis
+  TimeMicros
+  TimestampMillis
+  TimestampMicros
+  Uint8
+  Uint16
+  Uint32
+  Uint64
+  Int8
+  Int16
+  Int32
+  Int64
+  Json
+  Bson
+  Interval
+  Unknown(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DataPageHeader {
+  num_values : Int32
+  encoding : Encoding
+  definition_level_encoding : Encoding
+  repetition_level_encoding : Encoding
+  statistics : Statistics?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DataPageHeaderV2 {
+  num_values : Int32
+  num_nulls : Int32
+  num_rows : Int32
+  encoding : Encoding
+  definition_levels_byte_length : Int32
+  repetition_levels_byte_length : Int32
+  is_compressed : Bool
+  statistics : Statistics?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DictionaryPageHeader {
+  num_values : Int32
+  encoding : Encoding
+  is_sorted : Bool?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Encoding {
+  Plain
+  PlainDictionary
+  Rle
+  BitPacked
+  DeltaBinaryPacked
+  DeltaLengthByteArray
+  DeltaByteArray
+  RleDictionary
+  ByteStreamSplit
+  Unknown(Int32)
+}
+pub fn Encoding::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileMetaData {
+  version : Int32
+  schema : Array[SchemaElement]
+  num_rows : Int64
+  row_groups : Array[RowGroup]
+  key_value_metadata : Array[KeyValue]
+  created_by : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct KeyValue {
+  key : String
+  value : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PageHeader {
+  page_type : PageType
+  uncompressed_page_size : Int32
+  compressed_page_size : Int32
+  crc : Int32?
+  data_page_header : DataPageHeader?
+  dictionary_page_header : DictionaryPageHeader?
+  data_page_header_v2 : DataPageHeaderV2?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PageType {
+  DataPage
+  IndexPage
+  DictionaryPage
+  DataPageV2
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PhysicalType {
+  Boolean
+  Int32
+  Int64
+  Int96
+  Float
+  Double
+  ByteArray
+  FixedLenByteArray
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RepetitionType {
+  Required
+  Optional
+  Repeated
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RowGroup {
+  columns : Array[ColumnChunk]
+  total_byte_size : Int64
+  num_rows : Int64
+  file_offset : Int64?
+  total_compressed_size : Int64?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SchemaElement {
+  physical_type : PhysicalType?
+  type_length : Int32?
+  repetition_type : RepetitionType?
+  name : String
+  num_children : Int32?
+  converted_type : ConvertedType?
+  scale : Int32?
+  precision : Int32?
+  field_id : Int32?
+  is_string_logical_type : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Statistics {
+  null_count : Int64?
+  distinct_count : Int64?
+  min_value : Bytes?
+  max_value : Bytes?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Table {
+  columns : Array[Column]
+  num_rows : Int32
+  key_value_metadata : Array[(String, String)]
+}
+pub fn Table::column(Self, String) -> Column?
+pub fn Table::new(Array[Column], key_value_metadata? : Array[(String, String)]) -> Self raise ParquetError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ThriftType {
+  Stop
+  BoolTrue
+  BoolFalse
+  Byte
+  I16
+  I32
+  I64
+  Double
+  Binary
+  List
+  Set
+  Map
+  Struct
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WriterOptions {
+  compression : CompressionCodec
+  row_group_size : Int32
+  created_by : String
+}
+pub fn WriterOptions::default() -> Self
+
+// Type aliases
+
+// Traits
