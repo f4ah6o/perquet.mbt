@@ -49,8 +49,8 @@ jobs:
             "moon-fuzz",
           ]
           EOF
-          moon check --deny-warn
-          moon -C perquet.mbt/fuzz fmt --check
+          moon check perquet.mbt/fuzz --deny-warn
+          moon fmt --check perquet.mbt/fuzz
       - name: Run moon-fuzz campaigns on all targets
         run: |
           moon test -p f4ah6o/perquet_fuzz --target wasm-gc
