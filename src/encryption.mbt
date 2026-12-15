@@ -273,7 +273,7 @@ pub fn read_crypto_metadata(
     raise InvalidMagic("missing PAR1 or PARE magic bytes")
   }
   let footer_total_len = read_le_i32(data, len - 8)
-  if footer_total_len < 0 || 8 + footer_total_len + 4 > len {
+  if footer_total_len < 0 || footer_total_len > len - 12 {
     raise InvalidFormat("invalid PARE footer length: \{footer_total_len}")
   }
   let crypto_start = len - 8 - footer_total_len

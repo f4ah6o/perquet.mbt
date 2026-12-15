@@ -31,6 +31,12 @@ pub fn rle_decode_hybrid(
   if bit_width < 0 || bit_width > 32 {
     raise InvalidFormat("RLE bit_width out of range: \{bit_width}")
   }
+  if num_values < 0 {
+    raise InvalidFormat("RLE num_values must be non-negative: \{num_values}")
+  }
+  if start < 0 || end < start || end > data.length() {
+    raise InvalidFormat("RLE slice bounds out of range")
+  }
   if num_values == 0 {
     return []
   }
@@ -80,8 +86,9 @@ pub fn rle_decode_hybrid(
         val = val | (data[pos + i].to_int() << (i * 8))
       }
       pos += byte_width
-      let to_emit = if out.length() + count > num_values {
-        num_values - out.length()
+      let remaining = num_values - out.length()
+      let to_emit = if count < 0 || count > remaining {
+        remaining
       } else {
         count
       }
@@ -91,10 +98,17 @@ pub fn rle_decode_hybrid(
     } else {
       // Bit-packed run: num_groups = header >> 1, 8 values per group.
       let num_groups = (header >> 1).reinterpret_as_int()
-      let total_packed_values = num_groups * 8
-      let bytes_needed = num_groups * bit_width
-      if pos + bytes_needed > end {
+      let bytes_needed64 = num_groups.to_int64() * bit_width.to_int64()
+      if num_groups < 0 || bytes_needed64 > (end - pos).to_int64() {
         raise UnexpectedEof("unexpected EOF reading bit-packed run")
+      }
+      let bytes_needed = bytes_needed64.to_int()
+      let total_packed_values64 = num_groups.to_int64() * 8L
+      let remaining64 = (num_values - out.length()).to_int64()
+      let total_packed_values = if total_packed_values64 > remaining64 {
+        remaining64.to_int()
+      } else {
+        total_packed_values64.to_int()
       }
       let mut bit_buf : UInt64 = 0UL
       let mut bits_in_buf = 0

@@ -116,6 +116,32 @@ moon test --target js
 moon test --target native
 ```
 
+### Fuzzing (`moon-fuzz`)
+
+Deterministic byte-mutation, coverage-guided feedback, and structured roundtrip fuzzing harnesses live in `fuzz/` using [`f4ah6o/moon-fuzz`](https://github.com/f4ah6o/moon-fuzz). With `moon-fuzz` cloned alongside `perquet.mbt`:
+
+```bash
+# In the parent directory containing perquet.mbt/ and moon-fuzz/
+cat << 'EOF' > moon.work
+members = ["perquet.mbt", "perquet.mbt/fuzz", "moon-fuzz"]
+EOF
+moon test -p f4ah6o/perquet_fuzz --target wasm-gc
+moon test -p f4ah6o/perquet_fuzz --target wasm
+moon test -p f4ah6o/perquet_fuzz --target js
+moon test -p f4ah6o/perquet_fuzz --target native
+```
+
+### Mutation Testing (`turtles.mbt`)
+
+Mutation testing is configured via `turtles.toml` using [`gpui-mbt/turtles.mbt`](https://github.com/gpui-mbt/turtles.mbt):
+
+```bash
+moon install f4ah6o/turtles/cmd/turtles@0.5.1
+turtles --dir . --list
+turtles --dir . --file src/table.mbt --target native --jobs 2 --fail-under 95
+turtles --dir . --file src/encryption.mbt --target native --jobs 2 --fail-under 85
+```
+
 ## License
 
 MIT

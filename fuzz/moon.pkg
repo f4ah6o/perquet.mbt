@@ -1,0 +1,5 @@
+import {
+  "f4ah6o/perquet",
+  "f4ah6o/moon-fuzz" @fuzz,
+  "f4ah6o/moon-fuzz/gen",
+} for "test"
