@@ -61,8 +61,11 @@ fn decode_plain_booleans(
   end : Int32,
   count : Int32,
 ) -> Array[Bool] raise ParquetError {
-  let bytes_needed = (count + 7) / 8
-  if start + bytes_needed > end {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN booleans")
+  }
+  let bytes_needed64 = (count.to_int64() + 7L) / 8L
+  if bytes_needed64 > (end - start).to_int64() {
     raise UnexpectedEof("unexpected EOF decoding PLAIN booleans")
   }
   let out : Array[Bool] = Array(capacity=count)
@@ -93,7 +96,10 @@ fn decode_plain_int32(
   end : Int32,
   count : Int32,
 ) -> Array[Int32] raise ParquetError {
-  if start + count * 4 > end {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN int32")
+  }
+  if count.to_int64() * 4L > (end - start).to_int64() {
     raise UnexpectedEof("unexpected EOF decoding PLAIN int32")
   }
   let out : Array[Int32] = Array(capacity=count)
@@ -119,7 +125,10 @@ fn decode_plain_int64(
   end : Int32,
   count : Int32,
 ) -> Array[Int64] raise ParquetError {
-  if start + count * 8 > end {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN int64")
+  }
+  if count.to_int64() * 8L > (end - start).to_int64() {
     raise UnexpectedEof("unexpected EOF decoding PLAIN int64")
   }
   let out : Array[Int64] = Array(capacity=count)
@@ -145,7 +154,10 @@ fn decode_plain_float(
   end : Int32,
   count : Int32,
 ) -> Array[Float] raise ParquetError {
-  if start + count * 4 > end {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN float")
+  }
+  if count.to_int64() * 4L > (end - start).to_int64() {
     raise UnexpectedEof("unexpected EOF decoding PLAIN float")
   }
   let out : Array[Float] = Array(capacity=count)
@@ -171,7 +183,10 @@ fn decode_plain_double(
   end : Int32,
   count : Int32,
 ) -> Array[Double] raise ParquetError {
-  if start + count * 8 > end {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN double")
+  }
+  if count.to_int64() * 8L > (end - start).to_int64() {
     raise UnexpectedEof("unexpected EOF decoding PLAIN double")
   }
   let out : Array[Double] = Array(capacity=count)
@@ -197,6 +212,12 @@ fn decode_plain_byte_array(
   end : Int32,
   count : Int32,
 ) -> Array[Bytes] raise ParquetError {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN byte_array")
+  }
+  if count.to_int64() * 4L > (end - start).to_int64() {
+    raise UnexpectedEof("unexpected EOF decoding PLAIN byte_array count")
+  }
   let out : Array[Bytes] = Array(capacity=count)
   let mut pos = start
   for _ in 0..<count {
@@ -205,7 +226,7 @@ fn decode_plain_byte_array(
     }
     let len = read_le_i32(data, pos)
     pos += 4
-    if len < 0 || pos + len > end {
+    if len < 0 || len > end - pos {
       raise UnexpectedEof(
         "unexpected EOF decoding PLAIN byte_array payload of length \{len}",
       )
@@ -235,10 +256,13 @@ fn decode_plain_fixed_len_byte_array(
   type_length : Int32,
   count : Int32,
 ) -> Array[Bytes] raise ParquetError {
+  if count < 0 {
+    raise InvalidFormat("negative count decoding PLAIN fixed_len_byte_array")
+  }
   if type_length < 0 {
     raise InvalidFormat("negative FIXED_LEN_BYTE_ARRAY length: \{type_length}")
   }
-  if start + count * type_length > end {
+  if count.to_int64() * type_length.to_int64() > (end - start).to_int64() {
     raise UnexpectedEof("unexpected EOF decoding PLAIN fixed_len_byte_array")
   }
   let out : Array[Bytes] = Array(capacity=count)

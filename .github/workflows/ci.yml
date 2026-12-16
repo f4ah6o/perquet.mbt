@@ -25,3 +25,60 @@ jobs:
           moon test --target wasm
           moon test --target js
           moon test --target native
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: perquet.mbt
+      - uses: actions/checkout@v4
+        with:
+          repository: f4ah6o/moon-fuzz
+          path: moon-fuzz
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Create workspace & check fuzz harness
+        run: |
+          cat << 'EOF' > moon.work
+          members = [
+            "perquet.mbt",
+            "perquet.mbt/fuzz",
+            "moon-fuzz",
+          ]
+          EOF
+          moon check perquet.mbt/fuzz --deny-warn
+          moon fmt --check perquet.mbt/fuzz
+      - name: Run moon-fuzz campaigns on all targets
+        run: |
+          moon test -p f4ah6o/perquet_fuzz --target wasm-gc
+          moon test -p f4ah6o/perquet_fuzz --target wasm
+          moon test -p f4ah6o/perquet_fuzz --target js
+          moon test -p f4ah6o/perquet_fuzz --target native
+
+  mutation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Install turtles
+        run: |
+          moon install f4ah6o/turtles/cmd/turtles@0.5.1
+          turtles --version
+      - name: Mutation testing (table & encryption)
+        run: |
+          turtles --dir . --file src/table.mbt --target native --jobs 2 --timeout 60 --fail-under 95 --json turtles-table.json
+          turtles --dir . --file src/encryption.mbt --target native --jobs 2 --timeout 60 --fail-under 85 --json turtles-encryption.json
+      - name: Upload mutation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turtles-reports
+          path: |
+            turtles-table.json
+            turtles-encryption.json

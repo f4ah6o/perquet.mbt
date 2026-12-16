@@ -31,6 +31,11 @@ pub fn snappy_decompress(src : Bytes) -> Bytes raise ParquetError {
   if uncompressed_len < 0 {
     raise CompressionError("Snappy: negative uncompressed length")
   }
+  if uncompressed_len.to_int64() > src_len.to_int64() * 22L {
+    raise CompressionError(
+      "Snappy: uncompressed length exceeds maximum possible expansion",
+    )
+  }
   let out = FixedArray::make(uncompressed_len, b'\x00')
   let mut out_pos = 0
   while pos < src_len {
@@ -54,10 +59,10 @@ pub fn snappy_decompress(src : Bytes) -> Bytes raise ParquetError {
         pos += extra
         n + 1
       }
-      if pos + lit_len > src_len {
+      if lit_len <= 0 || lit_len > src_len - pos {
         raise CompressionError("Snappy: truncated literal data")
       }
-      if out_pos + lit_len > uncompressed_len {
+      if lit_len > uncompressed_len - out_pos {
         raise CompressionError("Snappy: literal exceeds uncompressed length")
       }
       for i in 0..<lit_len {

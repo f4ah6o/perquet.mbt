@@ -1,0 +1,7 @@
+# turtles mutation testing configuration for f4ah6o/perquet.
+#
+# Run locally:
+#   turtles --dir . --target native --jobs 4
+#   turtles --dir . --file src/rle.mbt --target native --jobs 4
+include = ["src/"]
+operators = ["comparison", "boolean", "arithmetic", "literal", "condition"]

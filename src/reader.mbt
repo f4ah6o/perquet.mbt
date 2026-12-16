@@ -39,7 +39,7 @@ fn read_metadata_internal(
         )
     }
     let footer_total_len = read_le_i32(data, len - 8)
-    if footer_total_len < 0 || 8 + footer_total_len + 4 > len {
+    if footer_total_len < 0 || footer_total_len > len - 12 {
       raise InvalidFormat("invalid PARE footer length: \{footer_total_len}")
     }
     let crypto_start = len - 8 - footer_total_len
@@ -71,7 +71,7 @@ fn read_metadata_internal(
     raise InvalidMagic("missing trailing PAR1 or PARE magic bytes")
   }
   let footer_len = read_le_i32(data, len - 8)
-  if footer_len < 0 || 8 + footer_len + 4 > len {
+  if footer_len < 0 || footer_len > len - 12 {
     raise InvalidFormat("invalid Parquet footer length: \{footer_len}")
   }
   let footer_start = len - 8 - footer_len
@@ -96,7 +96,7 @@ fn read_metadata_internal(
             match dec.footer_key {
               Some(fk) => {
                 let sig_start = reader.pos
-                if sig_start + 28 != len - 8 {
+                if sig_start < footer_start || sig_start + 28 != len - 8 {
                   raise EncryptionError(
                     "plaintext encrypted Parquet footer missing 28-byte AES-GCM signature",
                   )
@@ -558,7 +558,7 @@ fn decode_column_chunk_pages(
   let mut data_page_ordinal = 0
   let data_len = data.length()
   while values_read < total_values {
-    if pos >= data_len {
+    if pos < 0 || pos >= data_len {
       raise UnexpectedEof("unexpected EOF while reading column pages")
     }
     let is_dict_page_pos = has_dict_at_start &&
@@ -598,7 +598,7 @@ fn decode_column_chunk_pages(
       }
     }
     let comp_size = page_hdr.compressed_page_size
-    if comp_size < 0 || pos + comp_size > data_len {
+    if comp_size < 0 || comp_size > data_len - pos {
       raise UnexpectedEof("unexpected EOF reading page payload")
     }
     let page_raw_slice = Bytes::makei(comp_size, fn(i) { data[pos + i] })
@@ -640,6 +640,9 @@ fn decode_column_chunk_pages(
           None =>
             raise InvalidFormat("DictionaryPage missing dictionary_page_header")
         }
+        if dph.num_values < 0 {
+          raise InvalidFormat("DictionaryPage negative num_values")
+        }
         let uncompressed = decompress_page(
           meta.codec,
           page_raw,
@@ -658,6 +661,9 @@ fn decode_column_chunk_pages(
         let dph = match page_hdr.data_page_header {
           Some(h) => h
           None => raise InvalidFormat("DataPage missing data_page_header")
+        }
+        if dph.num_values < 0 {
+          raise InvalidFormat("DataPage negative num_values")
         }
         let uncompressed = decompress_page(
           meta.codec,
@@ -679,7 +685,7 @@ fn decode_column_chunk_pages(
           }
           let def_len = read_le_i32(uncompressed, payload_pos)
           payload_pos += 4
-          if def_len < 0 || payload_pos + def_len > payload_len {
+          if def_len < 0 || def_len > payload_len - payload_pos {
             raise UnexpectedEof("unexpected EOF reading definition levels")
           }
           let levels = rle_decode_hybrid(
@@ -734,9 +740,12 @@ fn decode_column_chunk_pages(
           Some(h) => h
           None => raise InvalidFormat("DataPageV2 missing data_page_header_v2")
         }
+        if dph2.num_values < 0 {
+          raise InvalidFormat("DataPageV2 negative num_values")
+        }
         let rep_len = dph2.repetition_levels_byte_length
         let def_len = dph2.definition_levels_byte_length
-        if rep_len < 0 || def_len < 0 || rep_len + def_len > page_raw.length() {
+        if rep_len < 0 || def_len < 0 || rep_len > page_raw.length() - def_len {
           raise InvalidFormat("invalid DataPageV2 level lengths")
         }
         let def_levels : Array[Int32]? = if nullable {
