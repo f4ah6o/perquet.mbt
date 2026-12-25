@@ -9,7 +9,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
@@ -29,10 +29,10 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: perquet.mbt
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: f4ah6o/moon-fuzz
           path: moon-fuzz
@@ -61,7 +61,7 @@ jobs:
   mutation:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
@@ -76,7 +76,7 @@ jobs:
           turtles --dir . --file src/encryption.mbt --target native --jobs 2 --timeout 60 --fail-under 85 --json turtles-encryption.json
       - name: Upload mutation reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: turtles-reports
           path: |
